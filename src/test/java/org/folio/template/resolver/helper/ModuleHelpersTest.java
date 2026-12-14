@@ -13,6 +13,7 @@ import org.folio.template.util.TemplateEngineHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -321,5 +322,179 @@ class ModuleHelpersTest {
   void whereWithoutPathOrExpectedValueFails(String template) {
     JsonObject context = contributorsContext();
     assertThrows(HandlebarsException.class, () -> render(template, context));
+  }
+
+  // anyWhere
+
+  private static final String PIECES = "\"orders.orderLines.orderLine.pieces\"";
+  private static final String STAGE = "\"claim.sequence.stage\"";
+
+  // Shape of the claims email context: orders[].orderLines[].orderLine.pieces[].claim.sequence.stage
+  private JsonObject claimsContext() {
+    return new JsonObject().put("orders", new JsonArray()
+      .add(order("1", orderLine("1-1", new JsonArray().add(piece("a", 1)))))
+      .add(order("2",
+        orderLine("2-1", new JsonArray()),
+        orderLine("2-2", new JsonArray().add(piece("b", 1)).add(piece("c", 2)).add(piece("d", null))))));
+  }
+
+  private JsonObject order(String poNumber, JsonObject... orderLines) {
+    JsonArray lines = new JsonArray();
+    for (JsonObject orderLine : orderLines) {
+      lines.add(new JsonObject().put("order", new JsonObject().put("poNumber", poNumber)).put("orderLine", orderLine));
+    }
+    return new JsonObject().put("orderLines", lines);
+  }
+
+  private JsonObject orderLine(String poLineNumber, JsonArray pieces) {
+    return new JsonObject().put("poLineNumber", poLineNumber).put("pieces", pieces);
+  }
+
+  // A piece without stage has no claim object at all, like a piece claimed by interval.
+  private JsonObject piece(String displaySummary, Integer stage) {
+    JsonObject piece = new JsonObject().put("displaySummary", displaySummary);
+    if (stage != null) {
+      piece.put("claim", new JsonObject().put("sequence", new JsonObject().put("id", "s1").put("stage", stage)));
+    }
+    return piece;
+  }
+
+  private String anyWhere(String listPath, String expected) {
+    return "{{#if (anyWhere " + listPath + " " + STAGE + " " + expected + ")}}yes{{else}}no{{/if}}";
+  }
+
+  @ParameterizedTest
+  @CsvSource({"\"1\", yes", "\"2\", yes", "\"3\", no"})
+  void anyWhereFindsMatchThroughNestedLists(String expected, String result) throws IOException {
+    // stage 2 only exists on the last order line of the second order
+    assertEquals(result, render(anyWhere(PIECES, expected), claimsContext()));
+  }
+
+  @Test
+  void anyWhereComparesByStringForm() throws IOException {
+    assertEquals("yes", render(anyWhere(PIECES, "2"), claimsContext()));
+  }
+
+  @Test
+  void anyWhereWithNullExpectedMatchesItemWithoutValue() throws IOException {
+    assertEquals("yes", render(anyWhere(PIECES, "undefinedToken"), claimsContext()));
+  }
+
+  @Test
+  void anyWhereWithNullExpectedIgnoresEmptyAndMissingLists() throws IOException {
+    // Order lines with an empty or no pieces list contribute no items, so nothing is "without stage".
+    JsonObject context = new JsonObject().put("orders", new JsonArray()
+      .add(order("1", orderLine("1-1", new JsonArray()), new JsonObject().put("poLineNumber", "1-2")))
+      .add(new JsonObject()));
+    assertEquals("no", render(anyWhere(PIECES, "undefinedToken"), context));
+    assertEquals("no", render(anyWhere(PIECES, "null"), context));
+  }
+
+  @Test
+  void anyWhereSkipsNullAndMissingIntermediateValues() throws IOException {
+    JsonObject context = new JsonObject().put("orders", new JsonArray()
+      .add(new JsonObject().putNull("orderLines"))
+      .add(new JsonObject().put("orderLines", new JsonArray().add(new JsonObject().putNull("orderLine"))))
+      .add(order("3", orderLine("3-1", new JsonArray().add(piece("e", 3))))));
+    assertEquals("yes", render(anyWhere(PIECES, "\"3\""), context));
+  }
+
+  @Test
+  void anyWhereFlattensNestedLists() throws IOException {
+    JsonObject context = new JsonObject().put("groups", new JsonArray()
+      .add(new JsonObject().put("items", new JsonArray()
+        .add(new JsonArray().add(new JsonObject().put("code", "A")))
+        .add(new JsonArray().add(new JsonObject().put("code", "B"))))));
+    assertEquals("yes", render("{{#if (anyWhere \"groups.items\" \"code\" \"B\")}}yes{{else}}no{{/if}}", context));
+  }
+
+  @Test
+  void anyWhereWithSingleSegmentTestsListItems() throws IOException {
+    String template = "{{#if (anyWhere \"contributors\" \"contributorNameType.name\" \"%s\")}}yes{{else}}no{{/if}}";
+    assertEquals("yes", render(template.formatted("Corporate name"), contributorsContext()));
+    assertEquals("no", render(template.formatted("Meeting name"), contributorsContext()));
+  }
+
+  @Test
+  void anyWhereWalksThroughSingleObjects() throws IOException {
+    JsonObject context = claimsContext();
+    context.put("order", context.getJsonArray("orders").getJsonObject(1));
+    assertEquals("yes", render(anyWhere("\"order.orderLines.orderLine.pieces\"", "\"2\""), context));
+  }
+
+  @Test
+  void anyWhereLooksUpFirstSegmentInParentContext() throws IOException {
+    // Inside each and inside a partial with hash parameters, "orders" is found in the root context.
+    String template = "{{#*inline \"check\"}}{{#if (anyWhere " + PIECES + " " + STAGE + " stage)}}yes{{else}}no{{/if}}{{/inline}}"
+      + "{{#each orders}}{{> check stage=\"2\"}},{{/each}}{{> check stage=\"9\"}}";
+    assertEquals("yes,yes,no", render(template, claimsContext()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"\"missing.orderLines.orderLine.pieces\"", "\"nothing.orderLines\"", "\"emptyList\"",
+    "\"orders.missing\""})
+  void anyWhereIsFalseWithoutItems(String listPath) throws IOException {
+    JsonObject context = claimsContext().putNull("nothing").put("emptyList", new JsonArray());
+    assertEquals("no", render(anyWhere(listPath, "\"1\""), context));
+  }
+
+  @Test
+  void anyWhereReturnsBooleanInline() throws IOException {
+    assertEquals("true/false", render(
+      "{{anyWhere " + PIECES + " " + STAGE + " \"1\"}}/{{anyWhere " + PIECES + " " + STAGE + " \"9\"}}",
+      claimsContext()));
+  }
+
+  @Test
+  void anyWhereAsBlockKeepsContext() throws IOException {
+    JsonObject context = claimsContext().put("label", "Claims");
+    assertEquals("Claims 2|none", render(
+      "{{#anyWhere " + PIECES + " " + STAGE + " \"2\"}}{{label}} {{orders.length}}{{else}}none{{/anyWhere}}|"
+        + "{{#anyWhere " + PIECES + " " + STAGE + " \"9\"}}{{label}}{{else}}none{{/anyWhere}}",
+      context));
+  }
+
+  @Test
+  void anyWhereHidesSectionsWithoutMatchingPieces() throws IOException {
+    // The claims email pattern: one section per stage, positions from a shared inline partial.
+    String template = "{{#*inline \"positions\"}}"
+      + "{{#each orders}}{{#each orderLines}}{{#where orderLine.pieces " + STAGE + " stage}}"
+      + "[{{order.poNumber}}/{{../orderLine.poLineNumber}}:{{displaySummary}}]"
+      + "{{/where}}{{/each}}{{/each}}"
+      + "{{/inline}}"
+      + "{{#if (anyWhere " + PIECES + " " + STAGE + " null)}}<h2>none</h2>{{> positions stage=null}}{{/if}}"
+      + "{{#if (anyWhere " + PIECES + " " + STAGE + " \"1\")}}<h2>1</h2>{{> positions stage=\"1\"}}{{/if}}"
+      + "{{#if (anyWhere " + PIECES + " " + STAGE + " \"2\")}}<h2>2</h2>{{> positions stage=\"2\"}}{{/if}}"
+      + "{{#if (anyWhere " + PIECES + " " + STAGE + " \"3\")}}<h2>3</h2>{{> positions stage=\"3\"}}{{/if}}";
+    assertEquals("<h2>none</h2>[2/2-2:d]<h2>1</h2>[1/1-1:a][2/2-2:b]<h2>2</h2>[2/2-2:c]",
+      render(template, claimsContext()));
+  }
+
+  @Test
+  void anyWhereListPathStartsAtCurrentItemInLoops() throws IOException {
+    // Inside each, the first segment is found on the current item, so only its pieces count.
+    assertEquals("no,yes,", render(
+      "{{#each orders}}{{#if (anyWhere \"orderLines.orderLine.pieces\" " + STAGE + " \"2\")}}yes{{else}}no{{/if}},{{/each}}",
+      claimsContext()));
+    assertEquals("no,no,yes,", render(
+      "{{#each orders}}{{#each orderLines}}"
+        + "{{#if (anyWhere \"orderLine.pieces\" " + STAGE + " \"2\")}}yes{{else}}no{{/if}},{{/each}}{{/each}}",
+      claimsContext()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+    "{{anyWhere}}",
+    "{{anyWhere \"orders.orderLines.orderLine.pieces\"}}",
+    "{{anyWhere \"orders.orderLines.orderLine.pieces\" \"claim.sequence.stage\"}}",
+    "{{anyWhere \"orders.orderLines.orderLine.pieces\" undefinedToken \"1\"}}",
+    "{{anyWhere \"\" \"claim.sequence.stage\" \"1\"}}",
+    "{{anyWhere orders \"claim.sequence.stage\" \"1\"}}",
+    "{{anyWhere orders \"orderLines.orderLine.pieces\" \"claim.sequence.stage\" \"1\"}}"})
+  void anyWhereWithoutListPathStringOrAllParametersFails(String template) {
+    // the last two cases pass the list itself instead of the list path string
+    JsonObject context = claimsContext();
+    HandlebarsException exception = assertThrows(HandlebarsException.class, () -> render(template, context));
+    assertTrue(exception.getMessage().contains("anyWhere requires"), exception::getMessage);
   }
 }

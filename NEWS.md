@@ -8,6 +8,7 @@
 * Support `item.shortTitle` ([MODTEMPENG-137](https://folio-org.atlassian.net/browse/MODTEMPENG-137))
 * Add Handlebars template resolver (`templateResolver: "handlebars"`) with conditional helpers and `nl2br`, `nl2sep`, `numberFormat`, `dateFormat`, `equalsAny` and `where` helpers ([MODTEMPENG-136](https://folio-org.atlassian.net/browse/MODTEMPENG-136))
 * Add optional `templateResolver` parameter to `POST /template-request/preview` (defaults to `mustache`) ([MODTEMPENG-136](https://folio-org.atlassian.net/browse/MODTEMPENG-136))
+* Add `anyWhere` Handlebars helper to check values in nested lists, e.g. to show a heading only if a claim stage has pieces ([MODTEMPENG-144](https://folio-org.atlassian.net/browse/MODTEMPENG-144))
 
 ### Bug fixes
 * Return HTTP 400 when processing a stored template with an unsupported resolver, and avoid an NPE for templates without a body ([MODTEMPENG-136](https://folio-org.atlassian.net/browse/MODTEMPENG-136))

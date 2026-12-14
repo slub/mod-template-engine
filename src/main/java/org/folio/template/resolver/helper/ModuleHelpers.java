@@ -32,10 +32,11 @@ import com.github.jknack.handlebars.Template;
 
 /**
  * Module specific Handlebars helpers: line break handling, locale-aware number and date
- * formatting, string membership and list filtering. Like {@code ConditionalHelpers} each constant
- * is a helper; unlike there, the constant name follows Java naming, so the helper name used in
- * templates is carried separately. Register all helpers with {@link #register(HelperRegistry)},
- * not with {@code registerHelpers(ModuleHelpers.class)}, which would use the constant names.
+ * formatting, string membership, list filtering and checks through nested lists. Like
+ * {@code ConditionalHelpers} each constant is a helper; unlike there, the constant name follows
+ * Java naming, so the helper name used in templates is carried separately. Register all helpers
+ * with {@link #register(HelperRegistry)}, not with {@code registerHelpers(ModuleHelpers.class)},
+ * which would use the constant names.
  */
 public enum ModuleHelpers implements Helper<Object> {
 
@@ -208,10 +209,7 @@ public enum ModuleHelpers implements Helper<Object> {
       // Pass 1: keep only matching elements (so @last is correct).
       List<Object> matches = new ArrayList<>();
       for (Object element : (Iterable<Object>) value) {
-        Object actual = Context.newContext(element).get(path);   // resolve path on element only
-        String actualStr = actual == null ? null : actual.toString();
-        boolean hit = expectedStr == null ? actualStr == null : expectedStr.equals(actualStr);
-        if (hit) {
+        if (matches(element, path, expectedStr)) {
           matches.add(element);
         }
       }
@@ -234,6 +232,46 @@ public enum ModuleHelpers implements Helper<Object> {
         buffer.append(options.inverse());
       }
       return buffer;
+    }
+  },
+
+  /**
+   * Tells whether any item reached through nested lists has the expected value at a path. First
+   * arg is the list path as a string: its first segment is looked up in the current context (with
+   * parent lookup, no {@code ../} or {@code @root}), the following segments on every node reached
+   * so far; lists on the way are flattened and null/absent values dropped, so the nodes left at
+   * the end are the items. param0 is the item path, resolved on each item only, param1 the
+   * expected value; comparison is exactly like {@code where}, so a null/absent expected value
+   * matches items without a value, but an empty list contributes no items. Stops at the first
+   * match. As a block helper it renders the fn/inverse branch with the unchanged context, inline
+   * and as a subexpression it returns the boolean. Usage:
+   *
+   * <pre>{@code
+   *   {{#if (anyWhere "orders.orderLines.orderLine.pieces" "claim.sequence.stage" "2")}}<h2>2. Mahnung</h2>{{/if}}
+   * }</pre>
+   */
+  ANY_WHERE("anyWhere") {
+    @Override
+    public Object apply(final Object value, final Options options) throws IOException {
+      if (!(value instanceof CharSequence listPath) || StringUtils.isBlank(listPath) || options.params.length < 2
+        || options.params[0] == null) {
+        throw new IllegalArgumentException("anyWhere requires a list path string, an item path and an expected "
+          + "value, e.g. {{#if (anyWhere \"orders.orderLines.orderLine.pieces\" \"claim.sequence.stage\" \"2\")}}");
+      }
+      String itemPath = options.params[0].toString();
+      Object expected = options.params[1];
+      String expectedStr = expected == null ? null : expected.toString();
+
+      String[] segments = listPath.toString().split("\\.");
+      List<Object> nodes = new ArrayList<>();
+      addFlattened(nodes, options.context.get(segments[0]));
+      boolean matched = walk(nodes, Arrays.copyOfRange(segments, 1, segments.length)).stream()
+        .anyMatch(item -> matches(item, itemPath, expectedStr));
+
+      if (options.tagType == TagType.SECTION) {
+        return matched ? options.fn() : options.inverse();
+      }
+      return matched;
     }
   };
 
@@ -266,6 +304,62 @@ public enum ModuleHelpers implements Helper<Object> {
     for (ModuleHelpers helper : values()) {
       registry.registerHelper(helper.helperName, helper);
     }
+  }
+
+  /**
+   * Compares the element's value at a dot-notation path with the expected string form; the path
+   * is resolved on the element only, without parent lookup. A null/absent value matches only a
+   * null expected value. Shared by {@code where} and {@code anyWhere}.
+   *
+   * @param element The list element, a Map or a bean.
+   * @param path The dot-notation path on the element.
+   * @param expectedStr The expected value's string form, may be null.
+   * @return Whether the element matches.
+   */
+  private static boolean matches(final Object element, final String path, final String expectedStr) {
+    Object actual = Context.newContext(element).get(path);
+    String actualStr = actual == null ? null : actual.toString();
+    return expectedStr == null ? actualStr == null : expectedStr.equals(actualStr);
+  }
+
+  /**
+   * Walks the segments from the given nodes: each segment is resolved on every current node; a
+   * list result is flattened, a null or absent result dropped, any other result kept as one node.
+   *
+   * @param start The nodes to start from.
+   * @param segments The segments of a dot-notation list path.
+   * @return The nodes reached after the last segment, never null.
+   */
+  private static List<Object> walk(final List<Object> start, final String[] segments) {
+    List<Object> nodes = start;
+    for (String segment : segments) {
+      List<Object> next = new ArrayList<>();
+      for (Object node : nodes) {
+        addFlattened(next, Context.newContext(node).get(segment));
+      }
+      nodes = next;
+    }
+    return nodes;
+  }
+
+  /**
+   * Adds a value to the nodes: the elements of a list (recursively flattened), nothing for null,
+   * otherwise the value itself.
+   *
+   * @param nodes The nodes to add to.
+   * @param value The value, may be null.
+   */
+  private static void addFlattened(final List<Object> nodes, final Object value) {
+    if (value == null) {
+      return;
+    }
+    if (value instanceof Iterable<?> iterable) {
+      for (Object element : iterable) {
+        addFlattened(nodes, element);
+      }
+      return;
+    }
+    nodes.add(value);
   }
 
   /**

@@ -190,9 +190,10 @@ rendered when the helper is called inline (default `true` / `false`).
 | `dateFormat`   | inline, subexpression | `value`\*, `locale=`, `pattern=`                                | `{{dateFormat date pattern="dd/MM/yyyy"}}`                                     | `11/09/2026`            |
 | `equalsAny`    | block, subexpression  | `value`\*, `candidate`\*, ... (one or more)                     | `{{#equalsAny format "P/E Mix" "Physical Resource"}}physical{{else}}other{{/equalsAny}}` | `physical`    |
 | `where`        | block                 | `list`\*, `path`\* (dot notation), `expected`\*                 | `{{#where items "type" "A"}}{{#unless @first}}, {{/unless}}{{name}}{{else}}none{{/where}}` | `x, z`      |
+| `anyWhere`     | block, subexpression  | `listPath`\* (string), `itemPath`\*, `expected`\* (paths in dot notation) | `{{#if (anyWhere "groups.items" "type" "B")}}has B{{else}}no B{{/if}}` | `has B` |
 
 Examples use the context
-`{"text": "Main St 1\n12345 Town", "amount": 1234.5, "date": "2026-09-11", "format": "P/E Mix", "items": [{"name": "x", "type": "A"}, {"name": "y", "type": "B"}, {"name": "z", "type": "A"}]}`.
+`{"text": "Main St 1\n12345 Town", "amount": 1234.5, "date": "2026-09-11", "format": "P/E Mix", "items": [{"name": "x", "type": "A"}, {"name": "y", "type": "B"}, {"name": "z", "type": "A"}], "groups": [{"items": [{"type": "A"}]}, {"items": [{"type": "B"}]}]}`.
 
 * `nl2sep` HTML-escapes the value and replaces every line break (CRLF, CR, LF) with the separator,
   which is emitted unescaped. The separator is mandatory; without it the template fails to render
@@ -208,6 +209,19 @@ Examples use the context
   or as a subexpression, e.g. `{{#if (equalsAny orderLine.orderFormat "P/E Mix" "Physical Resource")}}`.
 * `where` renders its block once for every list element whose value at a dot-notation path equals
   the given string, with the loop variables over the matches, and `{{else}}` when nothing matches.
+* `anyWhere` tells whether any item reached through nested lists has the given value at a path,
+  e.g. to print a heading only if a loop below it has something to show:
+  `{{#if (anyWhere "orders.orderLines.orderLine.pieces" "claim.sequence.stage" "2")}}<h2>2. Mahnung</h2>…{{/if}}`.
+  `listPath` is a quoted string. Its first segment is looked up in the current context, so inside
+  `{{#each orders}}` the path `"orderLines.orderLine.pieces"` checks only the current order; if the
+  current item lacks the segment, the lookup continues in the parent contexts. `../` and `@root`
+  are not supported. Lists on the way are flattened and missing or null values skipped; what is
+  left at the end are the items. Each item is compared like in `where`, by string form, at
+  `itemPath`. A missing `expected` (e.g. `null`) matches items without a value, but an empty or
+  missing list contributes no items. As a block helper it renders its block or `{{else}}` without
+  changing the context; as a subexpression it returns `true` or `false`. Without all three
+  arguments, or with a list instead of the list path string, the template fails to render with
+  HTTP 400.
 
 **POST /template-request/preview with Handlebars :**
 ```
